@@ -1,5 +1,5 @@
 import { generateText, convertToModelMessages, stepCountIs, type ModelMessage } from "ai";
-import { google } from "@ai-sdk/google";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { bearerFrom, userFromToken } from "@/lib/auth";
 import { getMcpTools, type TracedToolCall } from "@/lib/mcpClient";
 import { buildSystemPrompt } from "@/lib/genie";
@@ -7,6 +7,11 @@ import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
+
+function geminiModel() {
+  const google = createGoogleGenerativeAI({ apiKey: process.env.GEMINI_API_KEY });
+  return google.chat((process.env.GEMINI_MODEL || "gemini-2.5-flash") as any);
+}
 
 interface EvalChatBody {
   messages: ModelMessage[];
@@ -37,7 +42,7 @@ export async function POST(req: Request) {
   const started = Date.now();
   try {
     const result = await generateText({
-      model: google(process.env.GEMINI_MODEL || "gemini-2.5-flash"),
+      model: geminiModel(),
       system,
       messages: body.messages,
       tools,

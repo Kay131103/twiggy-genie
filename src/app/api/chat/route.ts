@@ -1,11 +1,16 @@
 import { streamText, convertToModelMessages, stepCountIs, type UIMessage } from "ai";
-import { google } from "@ai-sdk/google";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { bearerFrom, userFromToken } from "@/lib/auth";
 import { getMcpTools, type TracedToolCall } from "@/lib/mcpClient";
 import { buildSystemPrompt } from "@/lib/genie";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+function geminiModel() {
+  const google = createGoogleGenerativeAI({ apiKey: process.env.GEMINI_API_KEY });
+  return google.chat((process.env.GEMINI_MODEL || "gemini-2.5-flash") as any);
+}
 
 /**
  * POST /api/chat — Genie streaming chat (Vercel AI SDK UI message stream).
@@ -40,7 +45,7 @@ export async function POST(req: Request) {
   const system = await buildSystemPrompt(user);
 
   const result = streamText({
-    model: google(process.env.GEMINI_MODEL || "gemini-2.5-flash"),
+    model: geminiModel(),
     system,
     messages: convertToModelMessages(messages),
     tools,
