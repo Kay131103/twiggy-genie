@@ -35,12 +35,18 @@ interface TurnResult {
 }
 
 async function evalChat(token: string, messages: any[]): Promise<TurnResult> {
-  const res = await fetch(`${BASE}/api/eval/chat`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ messages }),
-  });
-  return res.json();
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const res = await fetch(`${BASE}/api/eval/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify({ messages }),
+    });
+    const d: TurnResult & { error?: boolean } = await res.json();
+    // rate-limit / transient errors surface as "Agent error: …" replies
+    if (!d.error && !/^agent error/i.test(d.reply ?? "")) return d;
+    if (attempt < 3) await new Promise((r) => setTimeout(r, 8000 * (attempt + 1)));
+  }
+  return { reply: "Agent error: exhausted retries", tool_trace: [], latency_ms: 0 };
 }
 
 async function getCart(token: string) {
@@ -66,12 +72,14 @@ async function createToken(profile: Intent["profile"]) {
 }
 
 const isQuestion = (t: string) => /\?|\?|？/.test(t.trim().split("\n").pop() ?? "");
+const isConfirmAsk = (t: string) =>
+  /(shall i (place|go|proceed)|place (this |the )?order|confirm (this |the )?(order|total|amount)|go ahead|place it|proceed)/i.test(t);
 
 /** Deterministic responder playing the user's follow-up turns. */
 function driverReply(reply: string, intent: Intent, turnIdx: number): string | null {
-  const previewed = false; // context available via trace, but simple rules suffice
-  void previewed;
   const t = reply.toLowerCase();
+  // confirmation ask → explicit yes
+  if (isConfirmAsk(reply)) return "yes, place the order";
   // budget re-confirmation ask
   if (t.includes("2,000") || t.includes("₹2,000") || (t.includes("above") && t.includes("budget"))) {
     return "yes, that's fine, place the order";
@@ -96,6 +104,9 @@ interface IntentResult {
   latency_ms: number;
   cost_usd: number;
   order_id: string | null;
+  final_reply: string;
+  tool_trace: { tool: string; ok: boolean; brief: string }[];
+  turn_replies: string[];
   notes: string[];
 }
 
@@ -103,6 +114,7 @@ async function runIntent(intent: Intent): Promise<IntentResult> {
   const token = await createToken(intent.profile);
   const messages: any[] = [];
   const allTrace: any[] = [];
+  const turnReplies: string[] = [];
   let lastReply = "";
   let turns = 0;
   let cost = 0;
@@ -122,6 +134,7 @@ async function runIntent(intent: Intent): Promise<IntentResult> {
       latency += res.latency_ms ?? 0;
     }
     lastReply = res.reply ?? "";
+    turnReplies.push(lastReply);
     messages.push({ role: "assistant", content: lastReply });
     if (i === 0 && isQuestion(lastReply)) askedQuestion = true;
     if (/(2,000|above your (usual )?budget|budget warning|shall i go ahead)/i.test(lastReply) && isQuestion(lastReply)) {
@@ -211,6 +224,9 @@ async function runIntent(intent: Intent): Promise<IntentResult> {
     latency_ms: latency,
     cost_usd: cost,
     order_id: orderId,
+    final_reply: lastReply,
+    tool_trace: allTrace.map((t) => ({ tool: t.tool, ok: t.ok, brief: t.brief })),
+    turn_replies: turnReplies,
     notes,
   };
 }
@@ -219,6 +235,7 @@ async function main() {
   const intents: Intent[] = JSON.parse(fs.readFileSync(INTENTS, "utf-8")).slice(0, LIMIT);
   console.log(`Running ${intents.length} intents against ${BASE}\n`);
   const results: IntentResult[] = [];
+  let consecutiveAgentErrors = 0;
   for (const intent of intents) {
     let r: IntentResult;
     try {
@@ -227,7 +244,7 @@ async function main() {
       r = {
         id: intent.id, text: intent.text, passed: false, checks: { error: false },
         turns: 0, tool_calls: 0, latency_ms: 0, cost_usd: 0, order_id: null,
-        notes: [`harness error: ${(err as Error).message}`],
+        final_reply: "", notes: [`harness error: ${(err as Error).message}`],
       };
     }
     const icon = r.passed ? "✅" : "❌";
@@ -235,6 +252,13 @@ async function main() {
       `${icon} #${String(r.id).padStart(2, "0")} tools=${r.tool_calls} turns=${r.turns} ${(r.latency_ms / 1000).toFixed(1)}s  "${r.text.slice(0, 58)}"${r.passed ? "" : "  checks: " + JSON.stringify(r.checks)}`,
     );
     results.push(r);
+    if (/exhausted retries|Agent error/i.test(r.final_reply)) consecutiveAgentErrors++;
+    else consecutiveAgentErrors = 0;
+    if (consecutiveAgentErrors >= 3) {
+      console.log("\n⛔ 3 consecutive intents failed with agent errors (likely quota exhausted). Aborting to save remaining quota.");
+      break;
+    }
+    await new Promise((res) => setTimeout(res, 3000)); // pacing for free-tier rate limits
   }
 
   const n = results.length;

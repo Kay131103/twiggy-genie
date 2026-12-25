@@ -120,3 +120,4 @@ Locally no database setup is needed — `./data/twiggy.db` is created and seeded
 | `POST /mcp` | Twiggy MCP server |
 
 See **ARCHITECTURE.md** for design decisions.
+

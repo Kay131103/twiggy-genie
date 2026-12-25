@@ -43,6 +43,7 @@ export async function POST(req: Request) {
   try {
     const result = await generateText({
       model: geminiModel(),
+      maxRetries: 2,
       system,
       messages: body.messages,
       tools,
